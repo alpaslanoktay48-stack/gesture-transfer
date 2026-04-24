@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gesture Transfer</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #111; color: white; font-family: Arial; text-align: center; }
+h1 { padding: 20px; font-size: 22px; color: #00ff88; }
+.btns { display: flex; gap: 10px; justify-content: center; padding: 10px; }
+button { padding: 12px 24px; border: none; border-radius: 10px; font-size: 16px; cursor: pointer; }
+#btnSender { background: #00ff88; color: #111; }
+#btnReceiver { background: #0088ff; color: white; }
+#status { padding: 10px; font-size: 14px; color: #aaa; }
+#gesture { font-size: 40px; padding: 10px; }
+video { width: 100%; max-width: 400px; border-radius: 10px; }
+#receivedImg { width: 100%; max-width: 400px; border-radius: 10px; display: none; margin: 10px auto; }
+canvas { display: none; }
+</style>
+</head>
+<body>
+<h1>✋ Gesture Transfer</h1>
+<div class="btns">
+  <button id="btnSender" onclick="startSender()">📤 Göndərən</button>
+  <button id="btnReceiver" onclick="startReceiver()">📥 Alan</button>
+</div>
+<div id="status">Rol seçin</div>
+<div id="gesture"></div>
+<video id="video" autoplay playsinline></video>
+<canvas id="canvas"></canvas>
+<img id="receivedImg" alt="Gələn şəkil">
+
+<script>
+const SERVER = 'wss://gesture-transfer-production.up.railway.app';
+let ws, role, isFist = false, photoTaken = false, hands;
+
+function connect(r) {
+  role = r;
+  ws = new WebSocket(SERVER);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({type:'register', role}));
+    document.getElementById('status').textContent = role === 'sender' ? '📤 Göndərən - Kamera açılır...' : '📥 Alan - Gözləyir...';
+  };
+  ws.onmessage = (e) => {
+    const data = JSON.parse(e.data);
+    if(data.type === 'image') {
+      const img = document.getElementById('receivedImg');
+      img.src = data.data;
+      img.style.display = 'block';
+      document.getElementById('status').textContent = '✅ Şəkil gəldi!';
+    }
+  };
+}
+
+function startSender() {
+  connect('sender');
+  startCamera();
+}
+
+function startReceiver() {
+  document.getElementById('video').style.display = 'none';
+  connect('receiver');
+}
+
+function startCamera() {
+  const video = document.getElementById('video');
+  hands = new Hands({locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+  hands.setOptions({maxNumHands:1, modelComplexity:1, minDetectionConfidence:0.7, minTrackingConfidence:0.5});
+  hands.onResults(onResults);
+  const camera = new Camera(video, {
+    onFrame: async () => { await hands.send({image: video}); },
+    width: 640, height: 480
+  });
+  camera.start();
+}
+
+function onResults(results) {
+  const gestureEl = document.getElementById('gesture');
+  if(!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    gestureEl.textContent = '';
+    return;
+  }
+  const lm = results.multiHandLandmarks[0];
+  const fist = checkFist(lm);
+  
+  if(fist && !isFist) {
+    isFist = true;
+    gestureEl.textContent = '✊ Tutuldu!';
+    takePhoto();
+  } else if(!fist && isFist) {
+    isFist = false;
+    if(photoTaken) {
+      gestureEl.textContent = '🚀 Atıldı!';
+      sendPhoto();
+      photoTaken = false;
+    }
+  }
+}
+
+function checkFist(lm) {
+  const fingers = [
+    [8,6],[12,10],[16,14],[20,18]
+  ];
+  let closed = 0;
+  fingers.forEach(([tip,base]) => {
+    if(lm[tip].y > lm[base].y) closed++;
+  });
+  return closed >= 3;
+}
+
+let photoData = null;
+function takePhoto() {
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  photoData = canvas.toDataURL('image/jpeg', 0.7);
+  photoTaken = true;
+}
+
+function sendPhoto() {
+  if(ws && photoData) {
+    ws.send(JSON.stringify({type:'image', data: photoData}));
+    document.getElementById('status').textContent = '✅ Şəkil göndərildi!';
+  }
+}
+</script>
+</body>
+</html>
